@@ -1,0 +1,70 @@
+name: Sync ForexFactory Calendar Mirror
+
+on:
+  schedule:
+    # 每 24 小时在第 23 分钟运行一次（避开整点并发高峰，UTC 时间）
+    - cron: '23 */12 * * *'
+  workflow_dispatch: # 允许在网页端手动触发一次测试
+
+permissions:
+  contents: write # 必须开启写入权限，Action 才能把抓取的 JSON 提交到仓库
+
+jobs:
+  sync-calendar:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Fetch and validate ForexFactory JSONs
+        run: |
+          mkdir -p data
+
+          fetch_feed() {
+            local url="$1"
+            local out_file="$2"
+            local tmp_file="${out_file}.tmp"
+            local http_code
+
+            http_code=$(curl -sS -L -w "%{http_code}" \
+              -A "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36" \
+              -H "Accept: application/json" \
+              --max-time 30 \
+              -o "$tmp_file" \
+              "$url" || echo "000")
+
+            echo "[$out_file] HTTP $http_code"
+
+            if [ "$http_code" = "200" ]; then
+              # 严格校验是否为合法 JSON 数组，防止偶发拦截时把 HTML 错误页覆盖写入仓库
+              if python3 -c "import json,pathlib; p=pathlib.Path('$tmp_file'); d=json.loads(p.read_text(encoding='utf-8')); assert isinstance(d,list); pathlib.Path('$out_file').write_text(json.dumps(d,ensure_ascii=False,indent=2),encoding='utf-8')" 2>/dev/null; then
+                echo "[$out_file] 校验通过并已更新"
+              else
+                echo "[$out_file] JSON 校验失败，保留上一次有效缓存"
+              fi
+            elif [ "$http_code" = "404" ] && [[ "$out_file" == *"nextweek"* ]]; then
+              # 周末切周窗口期 nextweek 返回 404 属正常行为，写入空数组确保 Raw URL 不报 404
+              echo "[]" > "$out_file"
+              echo "[$out_file] 源站切周返回 404，已更新为 []"
+            else
+              echo "[$out_file] 状态异常 ($http_code)，保留上一次有效文件"
+            fi
+
+            rm -f "$tmp_file"
+          }
+
+          fetch_feed "https://nfs.faireconomy.media/ff_calendar_thisweek.json" "data/ff_calendar_thisweek.json"
+          sleep 3
+          fetch_feed "https://nfs.faireconomy.media/ff_calendar_nextweek.json" "data/ff_calendar_nextweek.json"
+
+      - name: Commit and push if changed
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/
+          if git diff --staged --quiet; then
+            echo "日历数据无变化，跳过提交"
+          else
+            git commit -m "chore: sync ff calendar ($(date -u +'%Y-%m-%d %H:%M UTC'))"
+            git push
+          fi
