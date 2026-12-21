@@ -2,7 +2,7 @@ name: Sync ForexFactory Calendar Mirror
 
 on:
   schedule:
-    # 每 24 小时在第 23 分钟运行一次（避开整点并发高峰，UTC 时间）
+    # 每 12 小时在第 23 分钟运行一次（避开整点并发高峰，UTC 时间）
     - cron: '23 */12 * * *'
   workflow_dispatch: # 允许在网页端手动触发一次测试
 
@@ -42,10 +42,6 @@ jobs:
               else
                 echo "[$out_file] JSON 校验失败，保留上一次有效缓存"
               fi
-            elif [ "$http_code" = "404" ] && [[ "$out_file" == *"nextweek"* ]]; then
-              # 周末切周窗口期 nextweek 返回 404 属正常行为，写入空数组确保 Raw URL 不报 404
-              echo "[]" > "$out_file"
-              echo "[$out_file] 源站切周返回 404，已更新为 []"
             else
               echo "[$out_file] 状态异常 ($http_code)，保留上一次有效文件"
             fi
@@ -54,8 +50,6 @@ jobs:
           }
 
           fetch_feed "https://nfs.faireconomy.media/ff_calendar_thisweek.json" "data/ff_calendar_thisweek.json"
-          sleep 3
-          fetch_feed "https://nfs.faireconomy.media/ff_calendar_nextweek.json" "data/ff_calendar_nextweek.json"
 
       - name: Commit and push if changed
         run: |
